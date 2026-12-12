@@ -37,7 +37,7 @@ logging.basicConfig(level=logging.INFO,
 log = logging.getLogger("artem-web")
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "9094355661:AAEes7MquGgVdZC7nXHKWY-lSEW2Afo8LS4").strip()
-ADMIN_ID = int(os.getenv("ADMIN_ID", "9094355661").strip() or "0")
+ADMIN_ID = int(os.getenv("ADMIN_ID", "8789527273").strip() or "0")
 DB_PATH = os.getenv("DB_PATH", "artem_web.db").strip() or "artem_web.db"
 
 # ───────────────────────── База данных ─────────────────────────
