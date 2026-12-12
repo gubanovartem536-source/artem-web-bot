@@ -432,4 +432,4 @@ async def p_prices(cb: CallbackQuery):
 async def p_works(cb: CallbackQuery):
     await cb.answer()
     parts = cb.data.split(":")
-    page = int(parts[2]
+    page = int(parts[2])
