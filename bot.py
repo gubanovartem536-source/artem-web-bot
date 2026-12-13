@@ -139,6 +139,14 @@ def esc(x):
 def block(text):
     return esc(text)
 
+def clip(text, limit=64):
+    """Подпись кнопки под лимиты Telegram: считаем в байтах UTF-8, режем аккуратно."""
+    text = str(text)
+    b = text.encode("utf-8")
+    if len(b) <= limit:
+        return text
+    return b[:limit - 3].decode("utf-8", "ignore") + "…"
+
 def btn(text, data=None, url=None):
     return InlineKeyboardButton(text=text, callback_data=data, url=url)
 
@@ -195,14 +203,14 @@ def panel_kb():
         [btn("📊 Статистика", "a:stats")])
 
 def services_kb():
-    r = [[btn(f'{s["name"]} — {s["price"]}'[:60], f'a:svc:{s["id"]}')]
+    r = [[btn(clip(f'{s["name"]} — {s["price"]}'), f'a:svc:{s["id"]}')]
          for s in rows("SELECT * FROM services ORDER BY id")]
     r.append([btn("➕ Добавить услугу", "a:svc:add")])
     r.append([btn("← Панель", "a:panel")])
     return kb(*r)
 
 def works_kb():
-    r = [[btn(w["title"][:60], f'a:wrk:{w["id"]}')]
+    r = [[btn(clip(w["title"]), f'a:wrk:{w["id"]}')]
          for w in rows("SELECT * FROM works ORDER BY id DESC")]
     r.append([btn("➕ Добавить работу", "a:wrk:add")])
     r.append([btn("← Панель", "a:panel")])
@@ -214,7 +222,7 @@ def texts_kb():
     return kb(*r)
 
 def lead_text(l):
-    when = time.strftime("%d.%m.%Y %H:%M", time.localtime(l["created"]))
+    when = time.strftime("%d.%m.%Y %H:%M", time.gmtime(l["created"] + 3 * 3600)) + " МСК"
     uname = f'@{l["username"]}' if l["username"] else "без username"
     return (f'<b>Заявка #{l["id"]}</b> · {ST.get(l["status"], l["status"])}\n\n'
             f'Имя: {esc(l["name"])}\nБизнес: {esc(l["business"])}\nГород: {esc(l["city"])}\n'
@@ -248,10 +256,11 @@ async def start_wizard(cb, state, title, steps, done, target=None):
 
 async def wizard_answer(m, state):
     d = await state.get_data()
-    if not d.get("steps"):
+    steps = d.get("steps") or []
+    if not steps or d.get("i", 0) >= len(steps):
         await state.clear()
-        return
-    key, _, kind = d["steps"][d["i"]]
+        return await m.answer("Что-то пошло не так. Начните заново: /admin")
+    key, _, kind = steps[d["i"]]
     t = (m.text or "").strip()
     if kind == "text":
         if not t:
@@ -275,9 +284,9 @@ async def wizard_answer(m, state):
         val = t[:1000]
     d["answers"][key] = val
     d["i"] += 1
-    if d["i"] < len(d["steps"]):
+    if d["i"] < len(steps):
         await state.update_data(**d)
-        return await m.answer(d["steps"][d["i"]][1], reply_markup=CANCEL_A)
+        return await m.answer(steps[d["i"]][1], reply_markup=CANCEL_A)
     await state.clear()
     await COMMIT[d["done"]](m, d["answers"], d.get("target"))
 
@@ -361,7 +370,10 @@ async def a_svc_card(cb: CallbackQuery):
 @adm.callback_query(F.data.regexp(r"^a:svc:e:\d+:\w+$"))
 async def a_svc_edit(cb: CallbackQuery, state: FSMContext):
     await cb.answer()
-    _, _, i, field = cb.data.split(":"); i = int(i)
+    parts = cb.data.split(":")                      # a:svc:e:<id>:<field> — 5 частей
+    i, field = int(parts[3]), parts[4]
+    if field not in ("name", "price", "descr"):
+        return await show_text(cb, "Неизвестное поле.", services_kb())
     q = {"name": "Новое название?", "price": "Новая цена?", "descr": "Новое описание?"}[field]
     await start_wizard(cb, state, "Изменить услугу", [(field, q, "text")], "svc_edit", i)
 
@@ -407,11 +419,14 @@ async def a_wrk_card(cb: CallbackQuery):
 @adm.callback_query(F.data.regexp(r"^a:wrk:e:\d+:\w+$"))
 async def a_wrk_edit(cb: CallbackQuery, state: FSMContext):
     await cb.answer()
-    _, _, i, field = cb.data.split(":"); i = int(i)
+    parts = cb.data.split(":")                      # a:wrk:e:<id>:<field> — 5 частей
+    i, field = int(parts[3]), parts[4]
     step = {"title": ("title", "Новое название?", "text"),
             "descr": ("descr", "Новое описание?", "text"),
             "url": ("url", "Новая ссылка? ('-' чтобы убрать)", "url_opt"),
-            "photo": ("photo", "Пришлите новое фото ('-' чтобы убрать)", "photo_opt")}[field]
+            "photo": ("photo", "Пришлите новое фото ('-' чтобы убрать)", "photo_opt")}.get(field)
+    if not step:
+        return await show_text(cb, "Неизвестное поле.", works_kb())
     await start_wizard(cb, state, "Изменить работу", [step], "wrk_edit", i)
 
 @adm.callback_query(F.data.regexp(r"^a:wrk:d:\d+$"))
@@ -440,7 +455,7 @@ async def a_txt_edit(cb: CallbackQuery, state: FSMContext):
         return await show_text(cb, "Неизвестный текст.", texts_kb())
     kind = "url" if key == "contact_url" else "text"
     await start_wizard(cb, state, TEXTS[key],
-        [("text", f"Текущий текст:\n\n{sget(key)}\n\nПришлите новый:", kind)], "txt_edit", key)
+        [("text", f"Текущий текст:\n\n{esc(sget(key))}\n\nПришлите новый:", kind)], "txt_edit", key)
 
 # Заявки
 @adm.callback_query(F.data == "a:leads")
@@ -449,7 +464,7 @@ async def a_leads(cb: CallbackQuery):
     ls = rows("SELECT * FROM leads ORDER BY id DESC LIMIT 10")
     if not ls:
         return await show_text(cb, "<b>Заявки</b>\n\nПока пусто.", kb([btn("← Панель", "a:panel")]))
-    r = [[btn(f'[{ST.get(l["status"], l["status"])}] {l["name"]} · {l["city"]}'[:60], f'a:lead:{l["id"]}')] for l in ls]
+    r = [[btn(clip(f'[{ST.get(l["status"], l["status"])}] {l["name"]} · {l["city"]}'), f'a:lead:{l["id"]}')] for l in ls]
     r.append([btn("← Панель", "a:panel")])
     await show_text(cb, "<b>Заявки</b> · последние 10", kb(*r))
 
@@ -531,16 +546,23 @@ async def p_menu(cb: CallbackQuery, state: FSMContext):
     await show_text(cb, block(sget("welcome")), public_menu())
 
 @pub.callback_query(F.data == "p:prices")
-async def p_prices(cb: CallbackQuery):
-    await cb.answer()
+async def p_prices(cb: CallbackQuery, state: FSMContext):
+    await state.clear(); await cb.answer()
     sv = rows("SELECT * FROM services ORDER BY id")
-    body = "\n\n".join(f'<b>{esc(s["name"])}</b> — {esc(s["price"])}\n{esc(s["descr"])}' for s in sv) \
-           or "Услуги скоро будут добавлены."
+    parts, total = [], 0
+    for s in sv:
+        b = (f'<b>{esc(clip(s["name"], 120))}</b> — {esc(clip(s["price"], 60))}\n'
+             f'{esc(clip(s["descr"], 500))}')
+        if total + len(b) > 3400:
+            parts.append("…остальное — в личном чате")
+            break
+        parts.append(b); total += len(b) + 2
+    body = "\n\n".join(parts) or "Услуги скоро будут добавлены."
     await show_text(cb, "<b>Услуги и цены</b>\n\n" + body, BACK_BRIEF if brief_on() else BACK_MENU)
 
 @pub.callback_query(F.data.startswith("p:works"))
-async def p_works(cb: CallbackQuery):
-    await cb.answer()
+async def p_works(cb: CallbackQuery, state: FSMContext):
+    await state.clear(); await cb.answer()
     parts = cb.data.split(":")
     page = int(parts[2]) if len(parts) > 2 else 0
     ws = rows("SELECT * FROM works ORDER BY id DESC")
@@ -549,7 +571,7 @@ async def p_works(cb: CallbackQuery):
             "и автосервисов. Напишите мне — пришлю свежие макеты лично.", BACK_MENU)
     per = 6; pages = (len(ws) + per - 1) // per; page = max(0, min(page, pages - 1))
     chunk = ws[page * per:(page + 1) * per]
-    r = [[btn(w["title"][:40], f"p:work:{w['id']}")] for w in chunk]
+    r = [[btn(clip(w["title"], 48), f"p:work:{w['id']}")] for w in chunk]
     nav = []
     if page > 0: nav.append(btn("←", f"p:works:{page-1}"))
     if page < pages - 1: nav.append(btn("→", f"p:works:{page+1}"))
@@ -558,8 +580,8 @@ async def p_works(cb: CallbackQuery):
     await show_text(cb, f"<b>Примеры работ</b> · стр. {page+1}/{pages}", kb(*r))
 
 @pub.callback_query(F.data.regexp(r"^p:work:\d+$"))
-async def p_work(cb: CallbackQuery):
-    await cb.answer()
+async def p_work(cb: CallbackQuery, state: FSMContext):
+    await state.clear(); await cb.answer()
     w = one("SELECT * FROM works WHERE id=?", (int(cb.data.split(":")[2]),))
     if not w:
         return await show_text(cb, "Работа не найдена.", BACK_MENU)
@@ -577,8 +599,9 @@ async def p_work(cb: CallbackQuery):
         await show_text(cb, text, kb(*r))
 
 @pub.callback_query(F.data == "p:process")
-async def p_process(cb: CallbackQuery):
-    await cb.answer(); await show_text(cb, block(sget("process")), BACK_BRIEF if brief_on() else BACK_MENU)
+async def p_process(cb: CallbackQuery, state: FSMContext):
+    await state.clear(); await cb.answer()
+    await show_text(cb, block(sget("process")), BACK_BRIEF if brief_on() else BACK_MENU)
 
 @pub.callback_query(F.data == "p:brief")
 async def p_brief(cb: CallbackQuery, state: FSMContext):
@@ -632,7 +655,7 @@ async def b4(m: Message, state: FSMContext):
         l = one("SELECT * FROM leads WHERE id=?", (i,))
         await m.bot.send_message(ADMIN_ID, lead_text(l), reply_markup=lead_kb(i))
 
-@pub.message(F.text)
+@pub.message()
 async def fallback(m: Message):
     await m.answer("Я бот-визитка, работаю через меню.", reply_markup=public_menu())
 
